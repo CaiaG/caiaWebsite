@@ -11,11 +11,11 @@ const HeroBackground = () => {
     // --- Scene Setup ---
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    
-    const renderer = new THREE.WebGLRenderer({ 
-      antialias: true, 
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: false,
       alpha: true,
-      powerPreference: 'high-performance' 
+      powerPreference: 'high-performance',
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
@@ -83,14 +83,7 @@ const HeroBackground = () => {
         vec3 colLight = vec3(0.231, 0.557, 0.647); // #3b8ea5
 
         vec3 color = mix(colBase, colDark, clamp(length(q), 0.0, 1.0));
-        color = mix(color, colLight, clamp(length(r.x), 0.0, 1.0));
-
-        // grid accent overlay
-        vec2 grid = abs(fract(st * 15.0 - 0.5) - 0.5) / fwidth(st * 15.0);
-        float line = min(grid.x, grid.y);
-        float gridAlpha = (1.0 - min(line, 1.0)) * 0.05;
-
-        color += vec3(gridAlpha);
+        color = mix(color, colLight, clamp(abs(r.x), 0.0, 1.0));
 
         gl_FragColor = vec4(color, 0.95);
       }
@@ -99,7 +92,7 @@ const HeroBackground = () => {
     // --- Material & Geometry ---
     const uniforms = {
       uTime: { value: 0 },
-      uResolution: { value: new THREE.Vector2(container.clientWidth, container.clientHeight) }
+      uResolution: { value: new THREE.Vector2(container.clientWidth, container.clientHeight) },
     };
 
     const geometry = new THREE.PlaneGeometry(2, 2);
@@ -107,22 +100,81 @@ const HeroBackground = () => {
       vertexShader,
       fragmentShader,
       uniforms,
-      transparent: true
+      transparent: true,
     });
 
     const mesh = new THREE.Mesh(geometry, material);
     scene.add(mesh);
 
-    // --- Animation Loop ---
-    let animationFrameId;
-    const clock = new THREE.Clock();
+    // --- Animation Loop (pauses when offscreen, hidden, or reduced-motion) ---
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let prefersReducedMotion = motionQuery.matches;
+    let isVisible = true;
+    let isPageHidden = document.hidden;
+    let animationFrameId = null;
+    let elapsedTime = 0;
+    let lastTimestamp = performance.now();
 
-    const animate = () => {
-      uniforms.uTime.value = clock.getElapsedTime();
+    const renderFrame = () => {
+      uniforms.uTime.value = elapsedTime;
       renderer.render(scene, camera);
-      animationFrameId = requestAnimationFrame(animate);
     };
-    animate();
+
+    const stopLoop = () => {
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+    };
+
+    const tick = (now) => {
+      if (prefersReducedMotion || !isVisible || isPageHidden) {
+        animationFrameId = null;
+        return;
+      }
+      const delta = Math.min((now - lastTimestamp) / 1000, 0.1);
+      lastTimestamp = now;
+      elapsedTime += delta;
+      renderFrame();
+      animationFrameId = requestAnimationFrame(tick);
+    };
+
+    const startLoop = () => {
+      if (prefersReducedMotion) {
+        stopLoop();
+        renderFrame();
+        return;
+      }
+      if (!isVisible || isPageHidden || animationFrameId !== null) return;
+      lastTimestamp = performance.now();
+      animationFrameId = requestAnimationFrame(tick);
+    };
+
+    renderFrame();
+    startLoop();
+
+    const intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        isVisible = entries[0]?.isIntersecting ?? true;
+        if (isVisible) startLoop();
+        else stopLoop();
+      },
+      { threshold: 0 }
+    );
+    intersectionObserver.observe(container);
+
+    const handleVisibilityChange = () => {
+      isPageHidden = document.hidden;
+      if (isPageHidden) stopLoop();
+      else startLoop();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const handleMotionChange = (e) => {
+      prefersReducedMotion = e.matches;
+      startLoop();
+    };
+    motionQuery.addEventListener('change', handleMotionChange);
 
     // --- Resize Handler ---
     const handleResize = () => {
@@ -132,6 +184,9 @@ const HeroBackground = () => {
 
       renderer.setSize(width, height);
       uniforms.uResolution.value.set(width, height);
+      if (prefersReducedMotion || !isVisible || isPageHidden) {
+        renderFrame();
+      }
     };
 
     const resizeObserver = new ResizeObserver(() => handleResize());
@@ -139,7 +194,10 @@ const HeroBackground = () => {
 
     // --- Cleanup ---
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      stopLoop();
+      intersectionObserver.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      motionQuery.removeEventListener('change', handleMotionChange);
       resizeObserver.disconnect();
       geometry.dispose();
       material.dispose();
